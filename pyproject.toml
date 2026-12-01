@@ -128,7 +128,7 @@ dev = [
   "mkdocs-jupyter==0.27.0",
   "mkdocstrings[python]==1.0.6",
   # mkdocstrings 1.0 calls Highlight without the Markdown instance required since 12.2.
-  "pymdown-extensions<12.2",
+  "pymdown-extensions<13.2",
 ]
 
 [project.urls]
