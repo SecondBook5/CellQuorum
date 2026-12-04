@@ -371,8 +371,8 @@ class ProportionTTestMethod(AnalysisMethod):
             alpha=settings.fdr_alpha,
         )
 
-        # Count significant results (fdr < 0.05, ignoring NaN)
-        n_significant = int((results_df["fdr"] < 0.05).sum())
+        # Count significant results at the configured FDR (NaN compares False)
+        n_significant = int((results_df["fdr"] < settings.fdr_alpha).sum())
 
         resolution_artifacts = self._resolution_artifacts(
             cc,

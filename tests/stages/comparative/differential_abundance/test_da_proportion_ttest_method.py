@@ -531,3 +531,35 @@ def test_zero_variance_no_crash(zero_variance_adata, mock_context):
 
     # Its pvalue might be NaN or a finite value, but should not crash
     # (zero variance in paired differences can yield NaN from ttest_rel)
+
+
+@pytest.mark.parametrize(("fdr", "expected"), [(0.05, 3), (0.03, 1), (0.01, 0)])
+def test_n_significant_counts_at_the_configured_fdr(
+    unpaired_cohort_adata, mock_context, fdr, expected
+):
+    """``n_significant`` uses the configured ``fdr``, the same alpha the reachability
+    annotation uses; a second, hard-coded 0.05 would report 3 for every row here.
+
+    This fixture's FDRs are about 0.029, 0.034 and 0.034.
+    """
+    method = ProportionTTestMethod()
+    config = {
+        "cell_type_col": "cell_type",
+        "condition_col": "condition",
+        "donor_col": "donor",
+        "case": "case",
+        "control": "control",
+        "paired": False,
+        "seed": 42,
+        "fdr": fdr,
+        "write_distribution_summary": False,
+        "write_composition_figure": False,
+        "write_group_resolution": False,
+    }
+
+    result = method.run(unpaired_cohort_adata, config, mock_context)
+    assert not isinstance(result, MethodSkip)
+
+    table = pd.read_csv(result.artifacts[0].path)
+    assert result.metrics["n_significant"] == expected
+    assert result.metrics["n_significant"] == int((table["fdr"] < fdr).sum())
