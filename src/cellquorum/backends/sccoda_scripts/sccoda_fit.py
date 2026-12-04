@@ -9,15 +9,16 @@ INPUT:
 
 ARGS:
     <counts_meta_csv> <out_csv> <condition_col> <case> <control> <seed>
-    <num_iterations> [reference_celltype]
+    <num_iterations> [reference_celltype] --fdr FDR
     [--covariates COL,COL] [--diagnostics-json PATH]
 
 OUTPUT:
     <out_csv>: rows = cell types (optionally two sets if reference_celltype given),
                columns = cell_type, log2_fold_change, inclusion_probability,
                credible_effect, reference
-    <diagnostics-json>: per-fit sampler statistics, so the caller can tell a
-               genuine null apart from a fit that never converged
+    <diagnostics-json>: the FDR the credible effects were called at, plus per-fit
+               sampler statistics, so the caller can tell a genuine null apart
+               from a fit that never converged
 
 Exit code 0 on success; non-zero with a message on stderr otherwise (the caller
 inspects the return code and raises a domain-specific error).
@@ -70,6 +71,16 @@ def main(argv: list[str] | None = None) -> int:
         nargs="?",
         default=None,
         help="Optional explicit reference cell type (if set, runs two fits)",
+    )
+    parser.add_argument(
+        "--fdr",
+        type=float,
+        required=True,
+        help=(
+            "Target false discovery rate passed to scCODA's set_fdr. Required, with no "
+            "default here: the stage config owns this threshold, and a fallback in the "
+            "helper would be a second spelling of it"
+        ),
     )
     parser.add_argument(
         "--covariates",
@@ -193,6 +204,7 @@ def _fit_sccoda(args: argparse.Namespace) -> int:
 
     if args.diagnostics_json:
         payload = {
+            "fdr": args.fdr,
             "formula": formula,
             "covariates": covariate_cols,
             "covariates_missing": missing,
@@ -226,8 +238,10 @@ def _run_fit(
         num_results=args.num_iterations, num_burnin=max(500, args.num_iterations // 4)
     )
 
-    # Set FDR threshold
-    res.set_fdr(est_fdr=0.1)
+    # Call credible effects at the configured FDR. This was once a literal 0.1 while
+    # the stage config and its outputs said 0.05, so every call was made at twice the
+    # FDR the run reported.
+    res.set_fdr(est_fdr=args.fdr)
 
     effect_df = res.effect_df
 

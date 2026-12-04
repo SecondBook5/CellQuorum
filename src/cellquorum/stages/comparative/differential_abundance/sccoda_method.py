@@ -68,6 +68,7 @@ class _Settings:
     reference_celltype: str | None
     seed: int
     num_iterations: int
+    fdr: float
     timeout: int
 
     @classmethod
@@ -81,6 +82,7 @@ class _Settings:
             reference_celltype=config.get("reference_celltype"),
             seed=int(config.get("seed", 0)),
             num_iterations=int(config.get("num_iterations", 20000)),
+            fdr=float(config.get("fdr", 0.05)),
             timeout=int(config.get("timeout_seconds", 3600)),
         )
 
@@ -367,6 +369,7 @@ class SccodaMethod(AnalysisMethod):
         if prepared.resolved_reference:
             args.append(prepared.resolved_reference)
 
+        args += ["--fdr", str(settings.fdr)]
         if prepared.use_pairing:
             args += ["--covariates", settings.donor_col]
         args += ["--diagnostics-json", str(prepared.diagnostics_json)]
@@ -795,6 +798,9 @@ class SccodaMethod(AnalysisMethod):
 
         metrics = {
             "sccoda_formula": payload.get("formula"),
+            # Read back from the helper rather than echoed from config, so the
+            # metric states the FDR the credible effects were actually called at.
+            "sccoda_fdr": payload.get("fdr"),
             "sccoda_acceptance_rate_min": min(rates) if rates else None,
             "sccoda_acceptance_rate_max": max(rates) if rates else None,
             "sccoda_fdr_threshold_probability": threshold,

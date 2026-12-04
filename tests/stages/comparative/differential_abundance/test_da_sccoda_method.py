@@ -161,6 +161,7 @@ def test_sccoda_happy_path_auto_only(synthetic_adata, mock_context):
         "seed": 0,
         "num_iterations": 2000,  # Fast for testing
         "select_reference": False,
+        "fdr": 0.2,  # not the default, so the assertion below proves it travelled
     }
 
     result = method.run(synthetic_adata, config, mock_context)
@@ -202,6 +203,8 @@ def test_sccoda_happy_path_auto_only(synthetic_adata, mock_context):
     # they must survive the trip back from the helper.
     assert 0.0 < result.metrics["sccoda_acceptance_rate_min"] <= 1.0
     assert result.metrics["sccoda_formula"] == 'Q("condition")'
+    # The FDR the real helper thresholded at, read back from its own diagnostics.
+    assert result.metrics["sccoda_fdr"] == 0.2
 
 
 def _assert_engine_reference(result, df):
@@ -701,3 +704,130 @@ def test_an_unreadable_diagnostics_file_is_reported_not_ignored(tmp_path):
 
 def test_absent_diagnostics_are_not_a_warning(tmp_path):
     assert SccodaMethod._read_diagnostics(tmp_path / "absent.json", n_credible=0) == ({}, [], [])
+
+
+def _load_sccoda_helper(monkeypatch):
+    """Import the in-env helper into this process without leaking its env pins.
+
+    The helper assigns OMP_NUM_THREADS and friends at import time; on the real
+    os.environ that would pin every later subprocess this test session starts.
+    """
+
+    import importlib.util
+    import os
+
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    spec = importlib.util.spec_from_file_location("_sccoda_fit_under_test", SCCODA_HELPER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_configured_fdr_reaches_set_fdr(monkeypatch):
+    """The FDR scCODA thresholds at must be the configured one, not a literal in the helper.
+
+    It was once hard-coded to 0.1 while the stage config said 0.05, so every
+    credible_effect call was made at twice the FDR the run reported.
+    """
+
+    import argparse
+    import sys
+    import types
+
+    calls = []
+
+    class _FakeResult:
+        effect_df = pd.DataFrame(
+            {
+                "log2-fold change": [1.0, -1.0],
+                "Inclusion probability": [0.9, 0.4],
+                "Final Parameter": [0.7, 0.0],
+            },
+            index=pd.MultiIndex.from_tuples(
+                [('Q("condition")[T.Disease]', "A"), ('Q("condition")[T.Disease]', "B")]
+            ),
+        )
+        sampling_stats = {"acc_rate": 0.45}
+        model_specs = {"threshold_prob": 0.8}
+
+        def set_fdr(self, est_fdr):
+            calls.append(est_fdr)
+
+    class _FakeModel:
+        def __init__(self, data, formula, reference_cell_type):
+            pass
+
+        def sample_hmc(self, num_results, num_burnin):
+            return _FakeResult()
+
+    comp_ana = types.ModuleType("sccoda.util.comp_ana")
+    comp_ana.CompositionalAnalysis = _FakeModel
+    util = types.ModuleType("sccoda.util")
+    util.comp_ana = comp_ana
+    monkeypatch.setitem(sys.modules, "sccoda", types.ModuleType("sccoda"))
+    monkeypatch.setitem(sys.modules, "sccoda.util", util)
+    monkeypatch.setitem(sys.modules, "sccoda.util.comp_ana", comp_ana)
+
+    helper = _load_sccoda_helper(monkeypatch)
+    args = argparse.Namespace(condition_col="condition", num_iterations=10, fdr=0.2)
+    frame, _ = helper._run_fit(object(), args, "automatic", "auto", 'Q("condition")')
+
+    assert calls == [0.2]
+    assert frame["credible_effect"].tolist() == [True, False]
+
+
+def test_the_helper_refuses_to_run_without_an_fdr(monkeypatch):
+    """A default inside the helper would be a second spelling of the threshold."""
+
+    helper = _load_sccoda_helper(monkeypatch)
+    with pytest.raises(SystemExit):
+        helper.main(["in.csv", "out.csv", "condition", "Disease", "Normal", "0", "100"])
+
+
+def test_the_method_passes_the_configured_fdr_to_the_helper(tmp_path):
+    """The stage config's fdr is the one switch; the method must hand it to the helper."""
+
+    import subprocess
+    from types import SimpleNamespace
+
+    from cellquorum.stages.comparative.differential_abundance.sccoda_method import (
+        _Prepared,
+        _Settings,
+    )
+
+    seen = []
+
+    class _Backend:
+        def run_script(self, script, args, timeout):
+            seen.append(list(args))
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+    prepared = _Prepared(
+        cc=None,
+        resolved_reference=None,
+        reference_reason="",
+        reference_choice=None,
+        use_pairing=False,
+        pairing_reason="",
+        paired_donors=0,
+        counts_meta_csv=tmp_path / "in.csv",
+        out_csv=tmp_path / "out.csv",
+        diagnostics_json=tmp_path / "diag.json",
+        writer=SimpleNamespace(),
+    )
+    settings = _Settings.from_config({"case": "Disease", "control": "Normal", "fdr": 0.2})
+    SccodaMethod()._run_helper(_Backend(), prepared, settings)
+
+    (args,) = seen
+    assert args[args.index("--fdr") + 1] == "0.2"
+
+
+def test_the_fdr_used_is_reported_from_the_diagnostics(tmp_path):
+    """The metrics must state the FDR the helper actually thresholded at."""
+
+    import json
+
+    path = tmp_path / "diag.json"
+    path.write_text(json.dumps({"fdr": 0.2, "fits": [{"acceptance_rate": 0.45}]}))
+    metrics, _, _ = SccodaMethod._read_diagnostics(path, n_credible=1)
+    assert metrics["sccoda_fdr"] == 0.2
