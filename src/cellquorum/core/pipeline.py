@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.metadata
 import logging
 import platform
+import subprocess
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -303,6 +304,46 @@ def build_pipeline_context(
     )
 
 
+def _repository_stamp() -> dict[str, Any]:
+    """
+    Capture the engine's git revision and whether its working tree is dirty.
+
+    A version string cannot identify the code a run used. ``cellquorum_version``
+    stood at one value across hundreds of commits, so a result stamped with it
+    could not be traced to the engine that produced it, and a pinned submodule
+    would have looked like provenance while proving nothing.
+
+    git is asked about this module's own directory, so the revision is the
+    engine's and not the study's. Outside a checkout -- an engine installed from
+    a wheel has no history -- the revision is "unavailable" and ``dirty`` is
+    None. A git error is never recorded as a revision and never counted as
+    uncommitted changes, because a wrong revision is worse than a missing one.
+
+    Returns:
+        Dict with keys: revision, dirty.
+    """
+
+    def git(*args: str) -> str | None:
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(Path(__file__).resolve().parent), *args],
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                capture_output=True,
+                check=False,
+            )
+        except OSError:
+            return None
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    revision = git("rev-parse", "HEAD")
+    if not revision:
+        return {"revision": "unavailable", "dirty": None}
+    status = git("status", "--porcelain")
+    return {"revision": revision, "dirty": None if status is None else bool(status)}
+
+
 def _environment_stamp() -> dict[str, Any]:
     """
     Capture a run-level environment stamp for reproducibility provenance.
@@ -312,8 +353,9 @@ def _environment_stamp() -> dict[str, Any]:
     them. Missing metadata records ``None``; a version does not prove operability.
 
     Returns:
-        Dict with keys: cellquorum_version, python_version, platform, and a
-        nested "dependencies" map of package name to version (or None).
+        Dict with keys: cellquorum_version, repository, python_version,
+        platform, and a nested "dependencies" map of package name to version
+        (or None).
     """
     # Version-carrying scientific dependencies worth stamping into provenance.
     dependency_packages = (
@@ -361,6 +403,7 @@ def _environment_stamp() -> dict[str, Any]:
     # Assemble the stamp in the same explicit dict style as run metadata.
     return {
         "cellquorum_version": __version__,
+        "repository": _repository_stamp(),
         "python_version": platform.python_version(),
         "platform": platform.platform(),
         "dependencies": dependencies,
