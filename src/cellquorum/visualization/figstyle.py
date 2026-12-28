@@ -317,6 +317,18 @@ SANS_STACK: tuple[str, ...] = ("Arial", "Liberation Sans", "Arimo", "Helvetica",
 #: metrics (Liberation Serif, Tinos), and DejaVu Serif only as a last resort.
 SERIF_STACK: tuple[str, ...] = ("Times New Roman", "Liberation Serif", "Tinos", "DejaVu Serif")
 _ARIAL_LIKE_FAMILIES = frozenset({"Arial", "Liberation Sans", "Arimo"})
+
+#: Mathtext has its own font set, and it ignores font.family: left alone, any `$...$` in a label
+#: renders in DejaVu Sans while the rest of the panel is the sans stack. Every preset below spreads
+#: these in beside font.family so the two cannot drift apart.
+_MATHTEXT: dict[str, str] = {
+    "mathtext.fontset": "custom",
+    "mathtext.rm": SANS_STACK[0],
+    "mathtext.it": f"{SANS_STACK[0]}:italic",
+    "mathtext.bf": f"{SANS_STACK[0]}:bold",
+    "mathtext.default": "regular",
+}
+
 _TIMES_LIKE_FAMILIES = frozenset({"Times New Roman", "Liberation Serif", "Tinos"})
 
 
@@ -417,6 +429,7 @@ def _apply_compact() -> None:
             "svg.fonttype": "none",
             "font.family": "sans-serif",
             "font.sans-serif": list(SANS_STACK),
+            **_MATHTEXT,
             "font.serif": list(SERIF_STACK),
             "font.size": 8,
             "axes.labelsize": 8,
@@ -893,6 +906,7 @@ def _apply_notebook() -> None:
             "savefig.pad_inches": 0.1,
             "font.family": "sans-serif",
             "font.sans-serif": list(SANS_STACK),
+            **_MATHTEXT,
             "font.serif": list(SERIF_STACK),
             "font.size": 10,
             "axes.labelsize": 10,
@@ -1292,6 +1306,7 @@ def _apply_publication(*, dpi: int, small: bool) -> None:
             "savefig.dpi": dpi,
             "font.family": "sans-serif",
             "font.sans-serif": list(SANS_STACK),
+            **_MATHTEXT,
             "font.serif": list(SERIF_STACK),
             "font.size": base_font,
             "axes.labelsize": axis_font,
