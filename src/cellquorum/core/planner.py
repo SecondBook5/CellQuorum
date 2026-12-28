@@ -16,6 +16,24 @@ from cellquorum.core.exceptions import CellQuorumConfigError
 StagePlanStatus = Literal["enabled", "disabled"]
 
 
+# Backends a stage's own code fetches straight from the registry instead of
+# declaring on a method class. _reachable_backends reads declarations, so without
+# this the preflight would report such a backend as one "no enabled stage reaches"
+# while an enabled stage is about to call it -- the plan would stay silent about a
+# missing dependency that stops the run hours later.
+#
+# rscript is absent on purpose: R methods declare it, so a category holding one
+# already pulls it in, and the planner adds it outright when config.r is enabled.
+# tests/backends/test_backend_registry.py keeps this in step with the source.
+_UNDECLARED_STAGE_BACKENDS: dict[str, frozenset[str]] = {
+    # preprocessing/stage.py and preprocessing/dimensionality/pca.py both call
+    # registry.get("scclr") for PFlog1pPF normalisation and sparse PCA, and no
+    # method in either category declares it.
+    "preprocessing": frozenset({"scclr"}),
+    "dimensionality": frozenset({"scclr"}),
+}
+
+
 def _reachable_backends(stages: list) -> set[str]:
     """
     Name every backend an enabled stage could dispatch to.
@@ -43,6 +61,8 @@ def _reachable_backends(stages: list) -> set[str]:
     for stage in stages:
         if not stage.enabled:
             continue
+
+        needed.update(_UNDECLARED_STAGE_BACKENDS.get(getattr(stage, "name", ""), ()))
 
         category = getattr(stage, "category", None)
         if not category:

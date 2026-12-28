@@ -629,3 +629,51 @@ def test_build_default_backend_registry_threads_configured_max_memory_gb() -> No
     registry = build_default_backend_registry(max_memory_gb=32.0)
 
     assert registry.get("rscript").max_memory_gb == 32.0
+
+
+def test_every_directly_fetched_backend_is_reachable_by_the_preflight() -> None:
+    """A backend a stage fetches by name must still be probed before the run.
+
+    _reachable_backends reads the backend each method class declares, so a stage
+    that calls ``registry.get("name")`` in its own body is invisible to it. The
+    preflight would then report that backend as one no enabled stage reaches,
+    while an enabled stage is about to call it, and the plan would say nothing
+    about a missing dependency that stops the run hours later.
+
+    This fails when a new direct fetch is added without either a method declaring
+    that backend or an entry in _UNDECLARED_STAGE_BACKENDS.
+    """
+
+    import re
+
+    from repo_paths import REPO_ROOT
+
+    import cellquorum.core.stages  # noqa: F401  (populates the stage catalog)
+    from cellquorum.core.planner import _UNDECLARED_STAGE_BACKENDS
+    from cellquorum.core.stage_catalog import iter_stage_specs
+    from cellquorum.methods.registry import METHOD_REGISTRY
+
+    fetched: set[str] = set()
+    pattern = re.compile(r'registry\.get\(\s*"([a-z_]+)"')
+    for path in (REPO_ROOT / "src" / "cellquorum").rglob("*.py"):
+        fetched.update(pattern.findall(path.read_text(encoding="utf-8")))
+    assert fetched, 'found no registry.get("...") call sites; the pattern stopped matching'
+
+    declared: set[str] = set()
+    for category in {spec.category for spec in iter_stage_specs() if spec.category}:
+        try:
+            names = METHOD_REGISTRY.names(category)
+        except Exception:  # a category with no registered methods
+            continue
+        for name in names:
+            backend = getattr(METHOD_REGISTRY.get(category, name), "backend", None)
+            if backend:
+                declared.add(str(backend))
+
+    # The planner probes these regardless of what any stage declares.
+    always = {"python", "python_optional", "r", "rapids", "gpu"}
+    covered = declared | always | set().union(*_UNDECLARED_STAGE_BACKENDS.values())
+    assert fetched <= covered, (
+        f"fetched directly but never probed: {sorted(fetched - covered)}; "
+        "declare the backend on a method or add it to _UNDECLARED_STAGE_BACKENDS"
+    )
