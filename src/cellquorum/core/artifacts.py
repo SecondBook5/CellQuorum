@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -36,6 +37,44 @@ def _atomic_write(path: Path, write_fn: Callable[[Path], object]) -> None:
         if temp_path.exists():
             temp_path.unlink()
         raise
+
+
+def _size_and_digest(path: Path) -> dict[str, object]:
+    """
+    Measure one artifact for the manifest: its size in bytes and its SHA-256.
+
+    WHY: the manifest is the run's own index of what it produced, and until a row
+    carries a digest nothing distinguishes a file that is intact from one that was
+    truncated, overwritten by a later run, or never written at all. Hashing is
+    cheap here because registered artifacts are tables and reports -- the large
+    matrices live outside the manifest, under the run's object directory.
+
+    A directory and a missing path both return empty values rather than raising,
+    so one unreadable artifact cannot cost a run its whole manifest.
+
+    Args:
+        path: Filesystem path to the artifact.
+
+    Returns:
+        Mapping with ``bytes`` and ``sha256``, both empty when unmeasurable.
+    """
+
+    # A directory has no single digest, and an absent file has nothing to read.
+    if not path.is_file():
+        return {"bytes": "", "sha256": ""}
+
+    try:
+        digest = hashlib.sha256()
+
+        # Read in blocks so a large artifact never has to fit in memory at once.
+        with path.open("rb") as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(block)
+
+        return {"bytes": path.stat().st_size, "sha256": digest.hexdigest()}
+    except OSError:
+        # An artifact that cannot be read is reported as unmeasured, not fatal.
+        return {"bytes": "", "sha256": ""}
 
 
 @dataclass
@@ -395,8 +434,16 @@ class ArtifactManager:
         publication-grade pipeline because it provides a machine-readable index
         of all files produced by a run.
 
+        Each row carries the artifact's size and SHA-256 so the manifest can be
+        checked rather than taken on trust. The manifest is written by the same
+        process whose outputs it indexes, so a row is the writer's own claim; a
+        digest is what lets a reader confirm the file still holds what the run
+        left. A registered artifact that is absent records empty size and digest
+        instead of being dropped, because a missing output is the thing a reader
+        most needs the manifest to show.
+
         Returns:
-            DataFrame with artifact name, path, kind, and description.
+            DataFrame with artifact name, path, kind, description, size and digest.
         """
 
         # Convert each artifact record to a dictionary row.
@@ -406,11 +453,15 @@ class ArtifactManager:
                 "path": str(artifact.path),
                 "kind": artifact.kind,
                 "description": artifact.description,
+                **_size_and_digest(artifact.path),
             }
             for artifact in self.artifacts
         ]
 
-        return pd.DataFrame(rows, columns=["name", "path", "kind", "description"])
+        return pd.DataFrame(
+            rows,
+            columns=["name", "path", "kind", "description", "bytes", "sha256"],
+        )
 
     def write_manifest(
         self,

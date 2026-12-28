@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -366,6 +367,39 @@ def test_write_markdown_writes_payload_and_registers_artifact(tmp_path: Path) ->
     assert artifact.kind == "markdown"
 
 
+def test_manifest_records_a_digest_that_matches_the_file(tmp_path):
+    """
+    A written artifact's manifest row must carry the file's real SHA-256.
+
+    WHY: the manifest is written by the same process whose outputs it indexes,
+    so every row is that process's own claim. The digest is what turns the claim
+    into something a reader can check, and it is worth nothing if it does not
+    match the bytes on disk.
+    """
+
+    manager = ArtifactManager.from_root(tmp_path / "run")
+
+    # Write a real artifact so there are bytes to hash.
+    artifact = manager.write_dataframe(
+        pd.DataFrame({"value": [1, 2, 3]}),
+        name="measured",
+        relative_path="tables/measured.csv",
+        description="An artifact with content.",
+        index=False,
+    )
+
+    manifest = manager.to_manifest_dataframe()
+    row = manifest.loc[manifest.name == "measured"].iloc[0]
+
+    # The digest must be the one a reader computing it independently would get.
+    expected = hashlib.sha256(Path(artifact.path).read_bytes()).hexdigest()
+    assert row["sha256"] == expected
+
+    # And the size must be the file's actual size, not a placeholder.
+    assert row["bytes"] == Path(artifact.path).stat().st_size
+    assert row["bytes"] > 0
+
+
 def test_to_manifest_dataframe_returns_registered_artifacts(tmp_path: Path) -> None:
     """
     Verify that registered artifacts can be converted into a manifest table.
@@ -392,7 +426,20 @@ def test_to_manifest_dataframe_returns_registered_artifacts(tmp_path: Path) -> N
     assert len(manifest) == 1
 
     # Confirm the expected columns are present in stable order.
-    assert list(manifest.columns) == ["name", "path", "kind", "description"]
+    assert list(manifest.columns) == [
+        "name",
+        "path",
+        "kind",
+        "description",
+        "bytes",
+        "sha256",
+    ]
+
+    # This artifact was registered without being written, so it is reported as
+    # unmeasured rather than dropped: a missing output is what a reader most
+    # needs the manifest to show.
+    assert manifest.loc[0, "bytes"] == ""
+    assert manifest.loc[0, "sha256"] == ""
 
     # Confirm the artifact name is present in the manifest.
     assert manifest.loc[0, "name"] == "example"
