@@ -1,5 +1,5 @@
 # Reference PNG renderer pins; this is not a complete environment lock.
-matplotlib==3.10.8
+matplotlib==3.11.2
 numpy==2.3.5
 pillow==11.0.0
 # Optional packages the gallery draws with (chord/circos, TF-activity radial, Ricci curvature).
