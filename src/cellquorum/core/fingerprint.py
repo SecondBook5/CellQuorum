@@ -44,11 +44,14 @@ if TYPE_CHECKING:
 # under v6 or earlier is reported as incomparable rather than reused, because
 # nothing on disk records the widths needed to tell whether it matches.
 #
-# v8 covers the engine source each stage reads (see ``core.source_digest``). Until
-# v8 a stage's own code was absent from its fingerprint, so editing a stage left
-# every checkpoint it had written looking fresh and a resumed run reused results
-# the edited code would no longer produce. The digest is per stage, so editing one
-# stage does not invalidate another's checkpoints.
+# v8 covers the engine source each stage reads (see ``core.source_digest``), in
+# both fingerprints. Until v8 a stage's code was absent from either, so editing a
+# stage left every checkpoint it had written looking fresh and a resume reused
+# results the edited code would no longer produce. The upstream fingerprint is the
+# one a resume consults -- load_checkpoint is called with that alone -- so the
+# digest had to go there and not only onto the input fingerprint. Both stay per
+# stage, so editing one stage does not invalidate another's checkpoints, and the
+# upstream copy is additionally scoped to stages at or before the checkpoint.
 FINGERPRINT_SCHEMA_VERSION = 8
 
 
@@ -361,6 +364,19 @@ def compute_upstream_fingerprint(
                 "upstream_resources": {
                     n: _stage_resources(config.get(n), n) for n in upstream if enablement.get(n)
                 },
+                # The code of every upstream stage, each digested separately (see
+                # core.source_digest). This is the gate that a resume actually
+                # consults: load_checkpoint is called with the upstream fingerprint
+                # alone, so a stage's own input fingerprint -- which also carries its
+                # engine digest -- is never compared on this path.
+                #
+                # Scoped upstream for the reason the rest of this payload is, and
+                # covering every upstream stage rather than only the enabled ones:
+                # ``enablement`` is keyed by each stage's config flag, which differs
+                # from its name for ccc_network, so filtering on it would drop that
+                # stage's code silently. A surplus digest refuses a resume that would
+                # have been safe; a missing one loads a stale object as a fresh one.
+                "upstream_engine_source": {n: stage_source_digest(n) for n in upstream},
                 "stage_enablement": _without_unset(enablement),
                 "stage_config": _without_outputs(
                     _without_unset({n: config.get(n) for n in upstream if n in config})

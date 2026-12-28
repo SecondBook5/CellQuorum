@@ -100,3 +100,61 @@ def test_digest_is_stable_across_calls(stage):
     """Two calls in one process must agree, or every resume would miss."""
 
     assert stage_source_digest(stage) == stage_source_digest(stage)
+
+
+def test_a_resume_refuses_a_checkpoint_whose_stage_code_changed(monkeypatch):
+    """The upstream fingerprint is what a resume compares, so the digest must reach it.
+
+    load_checkpoint is called with ``expected_upstream_fingerprint`` alone, so a
+    stage's input fingerprint -- engine digest included -- is never consulted on
+    that path. Without this the digest would protect nothing a real resume does.
+    """
+
+    from cellquorum.core.fingerprint import compute_upstream_fingerprint
+
+    order = {"qc_finalization": 10, "clustering": 20, "trajectory": 30}
+    config = {"run": {"random_seed": 1}, "stages": {"clustering": True}}
+
+    def upstream() -> str:
+        return compute_upstream_fingerprint(
+            config=config, stage_order=order, through_stage="clustering"
+        )
+
+    monkeypatch.setattr(fingerprint_module, "stage_source_digest", lambda name: f"{name}-v1")
+    before = upstream()
+
+    # An upstream stage's code changes: the checkpoint can no longer be trusted.
+    monkeypatch.setattr(
+        fingerprint_module,
+        "stage_source_digest",
+        lambda name: "qc_finalization-v2" if name == "qc_finalization" else f"{name}-v1",
+    )
+    assert upstream() != before
+
+
+def test_a_resume_survives_a_downstream_stage_changing(monkeypatch):
+    """Editing code that runs after the checkpoint must not invalidate it.
+
+    This is what per-stage buys: trajectory's code cannot retroactively alter what
+    clustering handed downstream, so a trajectory edit must leave the checkpoint
+    usable rather than forcing the pipeline to recompute from the start.
+    """
+
+    from cellquorum.core.fingerprint import compute_upstream_fingerprint
+
+    order = {"qc_finalization": 10, "clustering": 20, "trajectory": 30}
+    config = {"run": {"random_seed": 1}, "stages": {"clustering": True}}
+
+    def upstream() -> str:
+        return compute_upstream_fingerprint(
+            config=config, stage_order=order, through_stage="clustering"
+        )
+
+    monkeypatch.setattr(fingerprint_module, "stage_source_digest", lambda name: f"{name}-v1")
+    before = upstream()
+    monkeypatch.setattr(
+        fingerprint_module,
+        "stage_source_digest",
+        lambda name: "trajectory-v2" if name == "trajectory" else f"{name}-v1",
+    )
+    assert upstream() == before
