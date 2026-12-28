@@ -9,6 +9,8 @@ public API and the configuration schema.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
 ### Changed
 
 - Removed the unimplemented `integration_gate` and `molecular_inference` stage

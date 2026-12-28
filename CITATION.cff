@@ -15,7 +15,7 @@ authors:
 license: BSD-3-Clause
 repository-code: "https://github.com/SecondBook5/cellquorum"
 url: "https://github.com/SecondBook5/cellquorum"
-version: 0.1.0
+version: 0.3.0
 keywords:
   - single-cell
   - scRNA-seq
