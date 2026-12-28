@@ -154,3 +154,59 @@ def test_benchmark_fingerprint_tracks_labels_coordinates_and_cell_order():
     changed_coordinates = fingerprint()
     a.obs_names = a.obs_names[::-1]
     assert len({original, changed_labels, changed_coordinates, fingerprint()}) == 4
+
+
+def test_fingerprint_separates_embeddings_of_different_width():
+    """An embedding's width is structure: 50 PCs must not hash as 30 PCs.
+
+    Every stage downstream of PCA -- neighbours, clustering, UMAP -- reads
+    ``X_pca`` and changes with its width, so a checkpoint written under one width
+    must never be reused under another. The key set alone made the two identical.
+    """
+
+    def fingerprint(n_comps: int) -> str:
+        a = _adata()
+        a.obsm["X_pca"] = np.zeros((6, n_comps))
+        a.varm["PCs"] = np.zeros((4, n_comps))
+        return compute_input_fingerprint(
+            stage_name="clustering",
+            stage_config={"resolution": 1.0},
+            adata=a,
+            random_seed=1337,
+        )
+
+    assert fingerprint(50) != fingerprint(30)
+
+
+def test_fingerprint_notices_a_neighbour_graph_appearing():
+    """A graph in obsp is an input a stage can consume, so its presence counts."""
+
+    bare = _adata()
+    graphed = _adata()
+    graphed.obsp["connectivities"] = np.zeros((6, 6))
+
+    def fingerprint(adata: ad.AnnData) -> str:
+        return compute_input_fingerprint(
+            stage_name="clustering",
+            stage_config={"resolution": 1.0},
+            adata=adata,
+            random_seed=1337,
+        )
+
+    assert fingerprint(bare) != fingerprint(graphed)
+
+
+def test_fingerprint_still_ignores_embedding_values():
+    """Values stay excluded: equal structure holding different numbers hashes alike."""
+
+    def fingerprint(fill: float) -> str:
+        a = _adata()
+        a.obsm["X_pca"] = np.full((6, 10), fill)
+        return compute_input_fingerprint(
+            stage_name="clustering",
+            stage_config={"resolution": 1.0},
+            adata=a,
+            random_seed=1337,
+        )
+
+    assert fingerprint(0.0) == fingerprint(7.0)

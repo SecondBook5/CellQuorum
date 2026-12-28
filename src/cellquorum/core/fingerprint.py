@@ -34,7 +34,14 @@ if TYPE_CHECKING:
 # fingerprints for the same reason v1-vs-v2 couldn't.
 # v5 also includes source files listed in the library manifest.
 # v6 binds checkpoints to compute settings and benchmarks to observed labels/coordinates.
-FINGERPRINT_SCHEMA_VERSION = 6
+#
+# v7 records the width of every obsm and varm entry, and the obsp key set. Until v7
+# an embedding was hashed by key alone, so a 50-component ``X_pca`` and a
+# 30-component one were indistinguishable and a checkpoint written under one width
+# was reused under the other without the guard firing. Every checkpoint written
+# under v6 or earlier is reported as incomparable rather than reused, because
+# nothing on disk records the widths needed to tell whether it matches.
+FINGERPRINT_SCHEMA_VERSION = 7
 
 
 def _stable_json(payload: object) -> str:
@@ -120,12 +127,40 @@ def _hash_str(text: str) -> str:
     return digest.hexdigest()
 
 
+def _mapping_widths(mapping: object) -> dict[str, object]:
+    """
+    Map each key of an obsm/varm-style mapping to its second dimension.
+
+    Why width and not just the key
+    ------------------------------
+    An embedding's width is part of the input's structure, not of its values. A
+    50-component ``X_pca`` and a 30-component one are different inputs to every
+    stage that consumes them -- neighbours, clustering and UMAP all change -- yet
+    they present the same key. Recording the key alone made the two fingerprint
+    identically, so a checkpoint written under one width loaded silently into a run
+    configured for the other and the staleness guard had nothing to compare.
+
+    Width is read from ``.shape``, so no matrix values are touched and the
+    deliberate exclusion of values documented on ``_adata_signature`` still holds.
+    An entry whose width cannot be read is recorded as ``None`` rather than
+    skipped, so it cannot quietly resemble an absent key.
+    """
+
+    widths: dict[str, object] = {}
+    for key in mapping.keys():
+        shape = getattr(mapping[key], "shape", None)
+        widths[str(key)] = int(shape[1]) if isinstance(shape, tuple) and len(shape) > 1 else None
+    return widths
+
+
 def _adata_signature(adata: ad.AnnData | None) -> dict[str, object]:
     """
     Build a cheap structural signature of an AnnData object.
 
-    Captures shape, the ordered var-name digest, and the set of present
-    layer/obsm/obs-column keys. Deliberately excludes matrix values.
+    Captures shape, the ordered var-name digest, the present layer/obsp/obs-column
+    keys, and the width of every obsm and varm entry. Deliberately excludes matrix
+    values, so two inputs of identical structure holding different numbers
+    fingerprint alike.
     """
 
     if adata is None:
@@ -140,8 +175,13 @@ def _adata_signature(adata: ad.AnnData | None) -> dict[str, object]:
         "n_obs": int(adata.n_obs),
         "n_vars": int(adata.n_vars),
         "var_names_digest": var_names_digest,
+        # layers are (n_obs, n_vars) and obsp is (n_obs, n_obs), so their widths
+        # are already pinned by the shape above: for those, the key set is the
+        # whole structure. obsm and varm carry a free second dimension.
         "layers": sorted(map(str, adata.layers.keys())),
-        "obsm": sorted(map(str, adata.obsm.keys())),
+        "obsp": sorted(map(str, adata.obsp.keys())),
+        "obsm": _mapping_widths(adata.obsm),
+        "varm": _mapping_widths(adata.varm),
         "obs_columns": sorted(map(str, adata.obs.columns)),
     }
 
