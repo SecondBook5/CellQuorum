@@ -118,14 +118,18 @@ def _print_backend_table(plan: PipelinePlan) -> None:
     table.add_column("Warnings")
 
     for row in plan.backend_status_table:
-        # Extract the availability flag.
-        available = bool(row["available"])
+        # A backend no enabled stage reaches is reported without being probed,
+        # and shows as unknown rather than as missing: calling it "no" would read
+        # as a broken install when nothing was ever checked.
+        raw_available = row["available"]
 
-        # Choose a readable availability label.
-        available_label = "yes" if available else "no"
-
-        # Choose a display style based on availability.
-        available_style = "green" if available else "red"
+        if raw_available is None:
+            available_label = "-"
+            available_style = "yellow"
+        else:
+            available = bool(raw_available)
+            available_label = "yes" if available else "no"
+            available_style = "green" if available else "red"
 
         # Build a readable missing requirements string.
         missing = ", ".join(str(item) for item in row["missing"]) or "-"

@@ -16,6 +16,49 @@ from cellquorum.core.exceptions import CellQuorumConfigError
 StagePlanStatus = Literal["enabled", "disabled"]
 
 
+def _reachable_backends(stages: list) -> set[str]:
+    """
+    Name every backend an enabled stage could dispatch to.
+
+    WHY: a stage chooses its method from the data at run time, so the exact
+    backend is not knowable while planning. This returns the union over each
+    enabled stage's whole method category, which is deliberately a superset: a
+    backend that no enabled stage can reach is skipped, and a backend that any
+    of them might reach is probed. Erring the other way would let a run report a
+    backend it needs as unprobed, and the method would then look unavailable.
+
+    Args:
+        stages: Planned stages, enabled and disabled.
+
+    Returns:
+        Backend names to probe. Always includes the in-process Python backends,
+        which every run uses and which cost nothing to check.
+    """
+
+    from cellquorum.methods.registry import METHOD_REGISTRY
+
+    # The in-process backends are used by every run and probe instantly.
+    needed = {"python", "python_optional"}
+
+    for stage in stages:
+        if not stage.enabled:
+            continue
+
+        category = getattr(stage, "category", None)
+        if not category:
+            continue
+
+        # Read each registered method's declared backend off the class; building
+        # a method would need a run context that does not exist yet.
+        for method_name in METHOD_REGISTRY.names(category):
+            method_cls = METHOD_REGISTRY.get(category, method_name)
+            backend = getattr(method_cls, "backend", None)
+            if backend:
+                needed.add(str(backend))
+
+    return needed
+
+
 @dataclass(frozen=True)
 class PlannedStage:
     """
@@ -178,8 +221,23 @@ class PipelinePlanner:
                 f"run.required_outputs names unknown or disabled stages: {sorted(unavailable)}"
             )
 
-        # Build backend status rows for planner/report output.
-        backend_status_table = self.backend_registry.to_status_table()
+        # Build backend status rows for planner/report output. Only the backends
+        # the enabled stages can reach are probed: probing runs each backend's
+        # interpreter in its own environment, so an unfiltered table charged every
+        # run for every optional tool before any stage started.
+        needed_backends = _reachable_backends(stages)
+
+        # These two are declared by no method, so the stage walk cannot reach
+        # them, but this planner probes them directly below to warn about a
+        # missing R or GPU install. Probe them here too when those settings are
+        # on, so the status table agrees with the warnings built from it.
+        if self.config.r.enabled:
+            needed_backends.update({"r", "rscript"})
+
+        if self.config.compute.prefer_gpu:
+            needed_backends.update({"gpu", "rapids"})
+
+        backend_status_table = self.backend_registry.to_status_table(needed=needed_backends)
 
         warnings = self._build_warnings()
 

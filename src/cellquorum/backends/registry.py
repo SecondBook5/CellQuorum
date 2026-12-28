@@ -249,12 +249,28 @@ class BackendRegistry:
             ),
         )
 
-    def to_status_table(self) -> list[BackendStatusRow]:
+    def to_status_table(self, *, needed: set[str] | None = None) -> list[BackendStatusRow]:
         """
         Return backend statuses as a JSON-serializable table.
 
         This format is useful for planner output, backend status reports, and
         provenance artifacts.
+
+        WHY ``needed``: probing a backend runs its interpreter in its own
+        environment, so the cost is per backend and paid before any stage runs.
+        Probing all of them took 22.8 s on the development machine, which a
+        QC-only run spent establishing whether CellOracle and pySCENIC are
+        installed. Passing the backends the enabled stages can actually reach
+        confines that cost to the run's own needs.
+
+        A backend outside ``needed`` is reported with ``available`` set to None
+        and ``probed`` False, never False, because "not looked at" and "looked at
+        and missing" are different facts and a reader that cannot tell them apart
+        would report a working install as broken.
+
+        Args:
+            needed: Backend names to probe. None probes every registered backend,
+                which is what a status or doctor command wants.
 
         Returns:
             List of dictionaries describing registered backend status.
@@ -264,11 +280,28 @@ class BackendRegistry:
 
         # Iterate over backend statuses in deterministic backend-name order.
         for name in self.names():
+            if needed is not None and name not in needed:
+                # Report the backend without probing it, and say so.
+                rows.append(
+                    {
+                        "name": name,
+                        "kind": self.get(name).kind,
+                        "available": None,
+                        "probed": False,
+                        "missing": [],
+                        "warnings": [],
+                        "requirements": [],
+                        "details": {"reason": "no enabled stage reaches this backend"},
+                    }
+                )
+                continue
+
             status = self.status(name)
 
             # Add one JSON-serializable status row.
             rows.append(
                 {
+                    "probed": True,
                     "name": status.name,
                     "kind": status.kind,
                     "available": status.available,
