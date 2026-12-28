@@ -15,6 +15,8 @@ from hashlib import file_digest, sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from cellquorum.core.source_digest import stage_source_digest
+
 if TYPE_CHECKING:
     import anndata as ad
 
@@ -41,7 +43,13 @@ if TYPE_CHECKING:
 # was reused under the other without the guard firing. Every checkpoint written
 # under v6 or earlier is reported as incomparable rather than reused, because
 # nothing on disk records the widths needed to tell whether it matches.
-FINGERPRINT_SCHEMA_VERSION = 7
+#
+# v8 covers the engine source each stage reads (see ``core.source_digest``). Until
+# v8 a stage's own code was absent from its fingerprint, so editing a stage left
+# every checkpoint it had written looking fresh and a resumed run reused results
+# the edited code would no longer produce. The digest is per stage, so editing one
+# stage does not invalidate another's checkpoints.
+FINGERPRINT_SCHEMA_VERSION = 8
 
 
 def _stable_json(payload: object) -> str:
@@ -278,6 +286,10 @@ def compute_input_fingerprint(
         "random_seed": random_seed,
         "config": _without_outputs(_without_unset(stage_config or {})),
         "adata": _adata_signature(adata),
+        # The code that will do the running, not just what it will run on. None
+        # means the engine source could not be read; it is recorded rather than
+        # omitted so "not known" never hashes the same as a known digest.
+        "engine_source": stage_source_digest(stage_name),
     }
     if stage_name == "integration_benchmark" and adata is not None:
         payload["benchmark_inputs"] = _benchmark_inputs(adata, stage_config or {})
