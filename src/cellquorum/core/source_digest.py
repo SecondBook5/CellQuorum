@@ -47,7 +47,7 @@ from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 
-__all__ = ["stage_source_digest", "module_source_digest"]
+__all__ = ["stage_source_digest", "module_source_digest", "engine_source_digest"]
 
 # Modules whose contents are hashed but whose own imports are not followed.
 #
@@ -198,6 +198,39 @@ def module_source_digest(start_module: str, extra_seeds: tuple[str, ...] = ()) -
         except ValueError:
             relative = path.name
         digest.update(relative.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(sha256(blob).hexdigest().encode("ascii"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+@lru_cache(maxsize=1)
+def engine_source_digest() -> str | None:
+    """Digest every Python file in the installed engine.
+
+    For a caller whose unit of work is a whole pipeline rather than one stage --
+    a ``cellquorum run`` behind a Snakemake rule, which cannot see the engine
+    among its inputs because the run is a shell command. Which stages that run
+    enables is decided per hypothesis by ``cli.workflow.gen_configs``, so a rule
+    narrowing this to the stages it will actually run would have to restate that
+    logic; per-stage precision belongs at the checkpoint layer, which already
+    has it.
+
+    Returns:
+        A hex SHA-256 over every ``.py`` file's package-relative path and
+        contents, or None when the package cannot be located.
+    """
+
+    root = _package_root()
+    if root is None:
+        return None
+    digest = sha256()
+    for path in sorted(root.rglob("*.py")):
+        try:
+            blob = path.read_bytes()
+        except OSError:
+            return None
+        digest.update(path.relative_to(root).as_posix().encode("utf-8"))
         digest.update(b"\0")
         digest.update(sha256(blob).hexdigest().encode("ascii"))
         digest.update(b"\0")

@@ -2,6 +2,35 @@ from pathlib import Path
 
 import yaml
 
+from cellquorum.core.source_digest import engine_source_digest, module_source_digest
+
+# Snakemake cannot see the engine among a rule's inputs: `cellquorum run` is a shell
+# command, and a `run:` directive's imported functions are not the directive's own
+# code, which is all the `code` rerun trigger covers. So an engine edit left every
+# output looking current, and a partial rebuild would write provenance naming the
+# edited engine over artifacts the previous one produced.
+#
+# Each rule therefore carries the digest of the code it actually runs. `params` is
+# one of Snakemake's default rerun triggers (code input mtime params software-env),
+# so a changed digest marks that job -- and only that job -- stale. Three of the
+# four rules call one entry point and can name it; run_analysis runs a whole
+# pipeline, so it takes the engine.
+
+
+def _digest(module: str | None = None) -> str:
+    """Digest a rule's code, or the whole engine when no module is named."""
+
+    value = module_source_digest(module) if module else engine_source_digest()
+    # A digest that cannot be read must not look like one that can: "unavailable"
+    # is recorded plainly rather than silently comparing equal to a real digest.
+    return value or "unavailable"
+
+
+ENGINE_DIGEST = _digest()
+GEN_CONFIGS_DIGEST = _digest("cellquorum.cli.workflow.gen_configs")
+BUNDLE_DIGEST = _digest("cellquorum.cli.workflow.bundle")
+STATUS_DIGEST = _digest("cellquorum.cli.workflow.status")
+
 # `config` is a Snakemake global populated from --config key=value pairs.
 MANIFEST = Path(config.get("manifest", "workflow/hypotheses.yaml"))
 WORKDIR = Path(config.get("workdir", "."))

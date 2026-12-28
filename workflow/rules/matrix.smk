@@ -7,6 +7,7 @@ rule gen_configs:
         configs=[str(GEN / "configs" / f"{h}__{ct}.yaml") for h, ct in PAIRS],
     params:
         out=lambda w: str(GEN),
+        engine=GEN_CONFIGS_DIGEST,
     shell:
         "gen-configs run --manifest {input.manifest} --template {input.template} --out-dir {params.out}"
 
@@ -18,6 +19,7 @@ rule run_analysis:
         manifest=str(RUNS / "{hyp}" / "{ct}" / "provenance" / "artifact_manifest.csv"),
     params:
         out=lambda w: str(RUNS / w.hyp / w.ct),
+        engine=ENGINE_DIGEST,
     shell:
         "cellquorum run --config {input.config} --output-dir {params.out}"
 
@@ -30,6 +32,8 @@ rule bundle_hypothesis:
         _hyp_run_targets,
     output:
         report=str(BUNDLES / "{hyp}" / "report.html"),
+    params:
+        engine=BUNDLE_DIGEST,
     run:
         from cellquorum.cli.workflow.bundle import assemble_bundle
         entry = manifest[wildcards.hyp]
@@ -50,6 +54,8 @@ rule aggregate_status:
     output:
         csv=str(RUNS / "matrix_status.csv"),
         md=str(RUNS / "matrix_status.md"),
+    params:
+        engine=STATUS_DIGEST,
     run:
         import json
         from cellquorum.cli.workflow.status import build_matrix, matrix_to_csv, matrix_to_markdown
