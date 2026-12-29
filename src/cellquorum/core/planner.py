@@ -34,6 +34,80 @@ _UNDECLARED_STAGE_BACKENDS: dict[str, frozenset[str]] = {
 }
 
 
+# Prose guidance for inputs a config cannot describe: a study design, a prior
+# resource, a biologically meaningful root. These read to a person preparing a run
+# and are not machine-checkable; ``required_data`` below carries what is.
+_STAGE_INPUT_NOTES: dict[str, str] = {
+    "qc_evidence": "Raw counts with gene identifiers and library metadata",
+    "differential_expression": "Raw counts and a replicated case/control design",
+    "differential_abundance": "Population labels and biological replicate IDs",
+    "grn": "Count layer, organism TF list, motif annotations and cisTarget rankings",
+    "reference_mapping": "Labeled reference atlas and count-bearing query",
+    "integration_benchmark": "Baseline and integrated embeddings, batch and biological labels",
+}
+
+_METHOD_INPUT_NOTES: dict[str, str] = {
+    "liana": "Population labels, library IDs and expression",
+    "tensor_c2c": "Per-library LIANA scores and sufficient eligible contexts",
+    "nichenet": "Named receiver, receiver differential expression and NicheNet priors",
+    "multinichenet": "Replicated contrast, raw counts and NicheNet ligand and receptor priors",
+    "activity": "Log expression, population labels and a weighted prior",
+    "dpt": "Neighbor representation and a biological root",
+    "velocity": "Splice counts, looms, or annotated Cell Ranger BAMs",
+    "palantir": "A diffusion representation and a biological root",
+}
+
+
+def _contract_requirements(category: str, methods: tuple[str, ...], block: dict) -> tuple[str, ...]:
+    """
+    Name the data an enabled stage's planned methods require, from their contracts.
+
+    WHY: every method already declares a DataContract and validates its input
+    against it on entry, but the plan described requirements only as prose, for six
+    stages and eight method names picked by hand. So a config missing an obs column
+    or an embedding planned clean and failed at the stage, after the hours upstream
+    of it. Reading the contracts reports the same requirement before the run, for
+    every method, resolved against this run's settings -- harmony asks for the batch
+    key the config actually names, not a sentence about batch keys.
+
+    The contract is read with the stage's own resolved settings, because a contract
+    is built from them: the layer pca requires is whichever one normalization was
+    told to write.
+
+    Args:
+        category: The stage's method-registry category.
+        methods: Method names this stage plans to run.
+        block: The stage's resolved config sub-block.
+
+    Returns:
+        Sorted, de-duplicated entries like ``obsm:X_pca`` or ``layer:counts``. A
+        method whose contract cannot be read contributes nothing: a plan reports
+        what a run needs, and must not fail to build over one of them.
+    """
+
+    from cellquorum.methods.registry import METHOD_REGISTRY
+
+    found: set[str] = set()
+    for method_name in methods:
+        try:
+            method_cls = METHOD_REGISTRY.get(category, method_name)
+            contract = method_cls().input_contract(block)
+        except Exception:
+            continue
+        for prefix, values in (
+            ("layer", contract.required_layers),
+            ("obs", contract.required_obs),
+            ("var", contract.required_var),
+            ("obsm", contract.required_obsm),
+        ):
+            found.update(f"{prefix}:{value}" for value in values)
+        if contract.expected_kind:
+            found.add(f"kind:{contract.expected_kind}")
+        if contract.expected_recipe:
+            found.add(f"recipe:{contract.expected_recipe}")
+    return tuple(sorted(found))
+
+
 def _reachable_backends(stages: list) -> set[str]:
     """
     Name every backend an enabled stage could dispatch to.
@@ -93,6 +167,10 @@ class PlannedStage:
         enabled: Whether the stage is allowed by configuration.
         status: Human-readable status category.
         reason: Explanation of why the stage is enabled or disabled.
+        required_data: What this stage's planned methods require of the incoming
+            AnnData, read from their contracts and resolved against this run's
+            settings, as entries like ``obsm:X_pca``. Empty for a disabled stage,
+            and for a method that declares no contract.
     """
 
     name: str
@@ -105,6 +183,7 @@ class PlannedStage:
     methods: tuple[str, ...] = ()
     expected_outputs: tuple[str, ...] = ()
     required_inputs: tuple[str, ...] = ()
+    required_data: tuple[str, ...] = ()
 
 
 @dataclass
@@ -170,6 +249,7 @@ class PipelinePlan:
                 "methods": list(stage.methods),
                 "expected_outputs": list(stage.expected_outputs),
                 "required_inputs": list(stage.required_inputs),
+                "required_data": list(stage.required_data),
             }
             for stage in self.stages
         ]
@@ -327,6 +407,9 @@ class PipelinePlanner:
                         reason += f" {method} omitted. {omission}"
 
             methods: tuple[str, ...] = ()
+            # Reset per stage: a value left over from a previous iteration would be
+            # read as this stage's settings.
+            settings = None
             if enabled and spec.config_field:
                 from cellquorum.methods.stage_base import MethodDispatchStage
 
@@ -337,32 +420,12 @@ class PipelinePlanner:
                 elif getattr(settings, "method", None):
                     methods = (str(settings.method),)
             required_inputs = []
-            stage_inputs = {
-                "qc_evidence": "Raw counts with gene identifiers and library metadata",
-                "differential_expression": "Raw counts and a replicated case/control design",
-                "differential_abundance": "Population labels and biological replicate IDs",
-                "grn": "Count layer, organism TF list, motif annotations and cisTarget rankings",
-                "reference_mapping": "Labeled reference atlas and count-bearing query",
-                "integration_benchmark": (
-                    "Baseline and integrated embeddings, batch and biological labels"
-                ),
-            }
-            method_inputs = {
-                "liana": "Population labels, library IDs and expression",
-                "tensor_c2c": "Per-library LIANA scores and sufficient eligible contexts",
-                "nichenet": "Named receiver, receiver differential expression and NicheNet priors",
-                "multinichenet": (
-                    "Replicated contrast, raw counts and NicheNet ligand and receptor priors"
-                ),
-                "activity": ("Log expression, population labels and a weighted prior"),
-                "dpt": "Neighbor representation and a biological root",
-                "velocity": ("Splice counts, looms, or annotated Cell Ranger BAMs"),
-                "palantir": "A diffusion representation and a biological root",
-            }
             if enabled:
-                if stage_name in stage_inputs:
-                    required_inputs.append(stage_inputs[stage_name])
-                required_inputs.extend(method_inputs[m] for m in methods if m in method_inputs)
+                if stage_name in _STAGE_INPUT_NOTES:
+                    required_inputs.append(_STAGE_INPUT_NOTES[stage_name])
+                required_inputs.extend(
+                    _METHOD_INPUT_NOTES[m] for m in methods if m in _METHOD_INPUT_NOTES
+                )
             planned_stages.append(
                 PlannedStage(
                     name=stage_name,
@@ -371,6 +434,15 @@ class PipelinePlanner:
                     reason=reason,
                     methods=methods,
                     required_inputs=tuple(required_inputs),
+                    required_data=(
+                        _contract_requirements(
+                            spec.category,
+                            methods,
+                            settings.model_dump() if hasattr(settings, "model_dump") else {},
+                        )
+                        if enabled and spec.category and methods and settings is not None
+                        else ()
+                    ),
                     expected_outputs=tuple(self.config.run.required_outputs.get(stage_name, [])),
                 )
             )
