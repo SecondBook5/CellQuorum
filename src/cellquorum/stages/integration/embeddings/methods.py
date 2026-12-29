@@ -57,6 +57,18 @@ def _view_percentile(config: dict) -> tuple[float, float] | None:
     return (float(window[0]), float(window[1])) if window else None
 
 
+def _tag_obsm(config: dict) -> tuple[str, ...]:
+    """Name the obsm each configured embedding tag is drawn from."""
+
+    tags = config.get("embeddings") or ["umap", "phate"]
+    found = set()
+    for tag in tags:
+        spec = plots.EMBEDDING_REGISTRY.get(tag)
+        if spec and spec.get("obsm"):
+            found.add(f"obsm:{spec['obsm']}")
+    return tuple(sorted(found))
+
+
 class UmapMethod(AnalysisMethod):
     """Compute UMAP coordinates from the neighbors graph."""
 
@@ -66,6 +78,19 @@ class UmapMethod(AnalysisMethod):
 
     def input_contract(self, config: dict) -> DataContract:
         return DataContract()
+
+    def optional_inputs(self, config: dict) -> tuple[str, ...]:
+        """What UMAP reads, which depends on how it was told to run.
+
+        A layout file replaces the computation, so nothing is read off the object.
+        Naming a representation recomputes neighbours on it; otherwise an existing
+        neighbours graph is required.
+        """
+
+        if config.get("layout_file"):
+            return ()
+        use_rep = config.get("use_rep")
+        return (f"obsm:{use_rep}",) if use_rep else ("neighbors",)
 
     def _run(
         self, adata: ad.AnnData, config: dict, context: PipelineContext
@@ -119,6 +144,11 @@ class PhateMethod(AnalysisMethod):
     def input_contract(self, config: dict) -> DataContract:
         return DataContract()
 
+    def optional_inputs(self, config: dict) -> tuple[str, ...]:
+        """The representation PHATE embeds, as the config names it."""
+
+        return (f"obsm:{config.get('use_rep') or 'X_pca_harmony'}",)
+
     def _run(
         self, adata: ad.AnnData, config: dict, context: PipelineContext
     ) -> StageResult | MethodSkip:
@@ -151,6 +181,15 @@ class PagaMethod(AnalysisMethod):
 
     def input_contract(self, config: dict) -> DataContract:
         return DataContract()
+
+    def optional_inputs(self, config: dict) -> tuple[str, ...]:
+        """The neighbours graph PAGA runs over.
+
+        The grouping column is resolved from cell-type, granular and cluster keys
+        in turn, so no single column can be named as the one required.
+        """
+
+        return ("neighbors",)
 
     def _run(
         self, adata: ad.AnnData, config: dict, context: PipelineContext
@@ -185,6 +224,16 @@ class CategoricalEmbeddingMethod(AnalysisMethod):
 
     def input_contract(self, config: dict) -> DataContract:
         return DataContract()
+
+    def optional_inputs(self, config: dict) -> tuple[str, ...]:
+        """Each configured embedding's coordinates.
+
+        The grouping column is not named: it is resolved from several candidates
+        and any one of them satisfies the method, so naming one would overstate
+        what is needed.
+        """
+
+        return _tag_obsm(config)
 
     def _resolve_color_columns(self, adata: ad.AnnData, config: dict) -> list[str]:
         """Which obs columns to colour the atlas by.
@@ -473,6 +522,11 @@ class ContinuousOverlayMethod(AnalysisMethod):
 
     def input_contract(self, config: dict) -> DataContract:
         return DataContract()
+
+    def optional_inputs(self, config: dict) -> tuple[str, ...]:
+        """Each configured embedding's coordinates; a tag whose obsm is absent is skipped."""
+
+        return _tag_obsm(config)
 
     def _run(
         self, adata: ad.AnnData, config: dict, context: PipelineContext

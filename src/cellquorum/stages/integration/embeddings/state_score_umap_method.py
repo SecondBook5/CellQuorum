@@ -51,6 +51,23 @@ class StateScoreUmapMethod(AnalysisMethod):
     def input_contract(self, config: dict) -> DataContract:
         return DataContract()
 
+    def optional_inputs(self, config: dict) -> tuple[str, ...]:
+        """The scored output and the embedding this draws it on.
+
+        The scores are written by whichever scoring source the config names, so
+        the key follows it; a pooled layout needs no cluster column.
+        """
+
+        score_source = config.get("score_source", "aucell")
+        found = [f"obsm:X_state_{score_source}"]
+        spec = EMBEDDING_REGISTRY.get(config.get("basis", "umap"))
+        if spec and spec.get("obsm"):
+            found.append(f"obsm:{spec['obsm']}")
+        if config.get("layout", "by_condition") != "pooled":
+            cluster_key = config.get("cluster_key") or config.get("cell_type_col", "cell_type")
+            found.append(f"obs:{cluster_key}")
+        return tuple(sorted(set(found)))
+
     def _run(
         self, adata: ad.AnnData, config: dict, context: PipelineContext
     ) -> StageResult | MethodSkip:

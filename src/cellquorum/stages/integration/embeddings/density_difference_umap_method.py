@@ -58,6 +58,24 @@ class DensityDifferenceUmapMethod(AnalysisMethod):
     def input_contract(self, config: dict) -> DataContract:
         return DataContract()
 
+    def optional_inputs(self, config: dict) -> tuple[str, ...]:
+        """The columns this contrasts over and the embedding it bins.
+
+        Only what the config names is listed. The condition and sample columns may
+        instead come from the run's design block, which is not visible here, so a
+        name absent from the config is left out rather than guessed at.
+        """
+
+        found = [f"obs:{config.get('condition_col') or 'condition'}"]
+        for key in ("sample_col", "stratify_by", "label_column"):
+            value = config.get(key)
+            if value:
+                found.append(f"obs:{value}")
+        spec = EMBEDDING_REGISTRY.get(config.get("basis", "umap"))
+        if spec and spec.get("obsm"):
+            found.append(f"obsm:{spec['obsm']}")
+        return tuple(sorted(set(found)))
+
     def _run(
         self, adata: ad.AnnData, config: dict, context: PipelineContext
     ) -> StageResult | MethodSkip:

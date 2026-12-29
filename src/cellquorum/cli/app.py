@@ -89,6 +89,7 @@ def _print_stage_table(plan: PipelinePlan) -> None:
                     ", ".join(stage.methods),
                     *stage.required_inputs,
                     *stage.required_data,
+                    *(f"{entry} (optional)" for entry in stage.optional_data),
                     *stage.expected_outputs,
                 ]
             ).strip(),

@@ -108,6 +108,37 @@ def _contract_requirements(category: str, methods: tuple[str, ...], block: dict)
     return tuple(sorted(found))
 
 
+def _optional_requirements(category: str, methods: tuple[str, ...], block: dict) -> tuple[str, ...]:
+    """
+    Name data an enabled stage's planned methods use when present and skip when absent.
+
+    WHY: a tolerant method records a MethodSkip naming what was missing instead of
+    failing, so its own handling of the absence was the only place that knew about
+    it. A plan could not say that an embeddings stage wants X_pca_harmony. Reported
+    apart from ``required_data`` because the consequences differ: one stops the
+    run, the other costs a figure.
+
+    Args:
+        category: The stage's method-registry category.
+        methods: Method names this stage plans to run.
+        block: The stage's resolved config sub-block.
+
+    Returns:
+        Sorted, de-duplicated entries in the same form as ``required_data``. A
+        method that cannot be read contributes nothing.
+    """
+
+    from cellquorum.methods.registry import METHOD_REGISTRY
+
+    found: set[str] = set()
+    for method_name in methods:
+        try:
+            found.update(METHOD_REGISTRY.get(category, method_name)().optional_inputs(block))
+        except Exception:
+            continue
+    return tuple(sorted(found))
+
+
 def _reachable_backends(stages: list) -> set[str]:
     """
     Name every backend an enabled stage could dispatch to.
@@ -171,6 +202,9 @@ class PlannedStage:
             AnnData, read from their contracts and resolved against this run's
             settings, as entries like ``obsm:X_pca``. Empty for a disabled stage,
             and for a method that declares no contract.
+        optional_data: What those methods use when present and skip over when
+            absent, in the same form. Missing one of these costs a figure rather
+            than the run.
     """
 
     name: str
@@ -184,6 +218,7 @@ class PlannedStage:
     expected_outputs: tuple[str, ...] = ()
     required_inputs: tuple[str, ...] = ()
     required_data: tuple[str, ...] = ()
+    optional_data: tuple[str, ...] = ()
 
 
 @dataclass
@@ -250,6 +285,7 @@ class PipelinePlan:
                 "expected_outputs": list(stage.expected_outputs),
                 "required_inputs": list(stage.required_inputs),
                 "required_data": list(stage.required_data),
+                "optional_data": list(stage.optional_data),
             }
             for stage in self.stages
         ]
@@ -436,6 +472,15 @@ class PipelinePlanner:
                     required_inputs=tuple(required_inputs),
                     required_data=(
                         _contract_requirements(
+                            spec.category,
+                            methods,
+                            settings.model_dump() if hasattr(settings, "model_dump") else {},
+                        )
+                        if enabled and spec.category and methods and settings is not None
+                        else ()
+                    ),
+                    optional_data=(
+                        _optional_requirements(
                             spec.category,
                             methods,
                             settings.model_dump() if hasattr(settings, "model_dump") else {},

@@ -61,6 +61,34 @@ class AnalysisMethod(ABC):
     def input_contract(self, config: dict) -> DataContract:
         """Return the DataContract this method requires on its input."""
 
+    def optional_inputs(self, config: dict) -> tuple[str, ...]:
+        """Name data this method uses when present and skips over when absent.
+
+        Separate from ``input_contract`` because the two mean opposite things at
+        run time. A contract is a gate: ``run`` validates it before ``_run`` and
+        raises on a violation. Several methods are deliberately tolerant instead --
+        the embeddings methods catch a missing representation or neighbours graph
+        and return a recorded MethodSkip naming it, so an optional figure cannot
+        take a pipeline down. Declaring those as contract requirements would turn
+        every one of those skips into a hard failure.
+
+        So this declares them without enforcing them. Nothing validates the result;
+        the planner reports it, which is what was missing -- a plan could not say
+        that an embeddings stage wants ``X_pca_harmony`` when the method's own
+        handling of its absence was the only place that knew.
+
+        Args:
+            config: The stage's resolved config sub-block, because what a method
+                reaches for is usually named there.
+
+        Returns:
+            Entries in the planner's form, such as ``obsm:X_umap`` or
+            ``obs:cell_type``. Empty when the method tolerates nothing in
+            particular, which is the default.
+        """
+
+        return ()
+
     @abstractmethod
     def _run(
         self, adata: ad.AnnData, config: dict, context: PipelineContext
